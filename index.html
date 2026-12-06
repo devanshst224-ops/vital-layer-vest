@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vital Layer v1 — 3D athlete vitals vest</title>
+<style>
+  :root { --ink:#101820; --muted:#4A5560; --line:#D9DFE3; --bg:#F3F5F4; --accent:#C2410C; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Inter, system-ui, -apple-system, Segoe UI, sans-serif; color:var(--ink); background:var(--bg); }
+  .wrap { display:flex; flex-wrap:wrap; min-height:100vh; }
+  #view { flex: 999 1 560px; min-width:0; position:relative; min-height:70vh; }
+  #view canvas { display:block; }
+  aside { flex: 1 1 340px; max-width:100%; background:#fff; border-left:1px solid var(--line); padding:24px; overflow:auto; max-height:100vh; }
+  h1 { margin:0 0 4px; font-size:28px; letter-spacing:-0.02em; }
+  .sub { margin:0 0 18px; color:var(--muted); font-size:14px; line-height:1.5; }
+  .part { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--line); }
+  .part input { margin-top:3px; width:18px; height:18px; }
+  .sw { flex:none; width:14px; height:14px; border-radius:3px; margin-top:3px; border:1px solid #0002; }
+  .part label { font-weight:600; font-size:14px; cursor:pointer; }
+  .part p { margin:2px 0 0; font-size:13px; line-height:1.45; color:#3A4652; }
+  .part.hi { background:#FFF7ED; }
+  .bar { position:absolute; left:16px; top:16px; display:flex; gap:8px; flex-wrap:wrap; }
+  .bar button { font:inherit; font-size:13px; padding:10px 14px; min-height:44px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  .bar button[aria-pressed="true"] { background:var(--ink); color:#fff; border-color:var(--ink); }
+  #pick { position:absolute; left:16px; bottom:16px; right:16px; max-width:460px; background:#101820; color:#fff; border-radius:10px; padding:12px 14px; font-size:13px; line-height:1.45; }
+  #pick b { color:#FDBA74; }
+  .note { font-size:12px; color:var(--muted); margin-top:16px; line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="view">
+    <div class="bar">
+      <button id="rot" aria-pressed="true">Auto-rotate</button>
+      <button data-view="front">Front</button>
+      <button data-view="back">Back</button>
+      <button data-view="side">Side</button>
+      <button id="xray" aria-pressed="false">See-through fabric</button>
+    </div>
+    <div id="pick">Drag to orbit · scroll to zoom · <b>click a part</b> to see what it does.</div>
+  </div>
+  <aside>
+    <h1>Vital Layer v1</h1>
+    <p class="sub">TKS build model: a breathable compression vest that reads heart, breathing and heat strain in practice and games. Toggle parts below.</p>
+    <div id="parts"></div>
+    <p class="note">Model built in Python from <code>model/build_vest.py</code>. Dimensions are a size-M design target, not a pattern for sewing.</p>
+  </aside>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const PARTS = {
+  body_compression_knit:   { label:'Compression knit body', color:'#1E2A33', rough:0.9, text:'Thin polyester/elastane knit. Holds every sensor tight to the skin; wicks sweat.' },
+  mesh_panel_left:         { label:'Open mesh side panel (L)', color:'#7B8C99', rough:1, text:'3D spacer mesh. No sensors here, so it stays fully open for airflow.' },
+  mesh_panel_right:        { label:'Open mesh side panel (R)', color:'#7B8C99', rough:1, text:'3D spacer mesh. No sensors here, so it stays fully open for airflow.' },
+  mesh_spine_channel:      { label:'Open mesh spine channel', color:'#7B8C99', rough:1, text:'The back sweats most, so the spine is a ventilated channel.' },
+  chest_grip_band:         { label:'Silicone grip chest band', color:'#3B4E5C', rough:0.6, text:'Presses the ECG electrodes flat against the skin during sprints and jumps.' },
+  ecg_electrodes:          { label:'Textile ECG electrodes', color:'#D5DCE0', rough:0.35, metal:0.6, text:'Silver-plated knit pads. Single-lead ECG → heart rate, beat-to-beat intervals, HRV.' },
+  ecg_reference_electrode: { label:'Reference electrode', color:'#D5DCE0', rough:0.35, metal:0.6, text:'Left ribs. Cancels noise that reaches both chest pads at once.' },
+  rip_band_chest:          { label:'Chest breathing band', color:'#60A5FA', rough:0.5, text:'Zigzag insulated wire; inductance changes with each breath → breathing rate and depth.' },
+  rip_band_belly:          { label:'Belly breathing band', color:'#60A5FA', rough:0.5, text:'Second channel; chest vs belly motion separates real breaths from torso twisting.' },
+  skin_temp_sensor:        { label:'Skin temperature sensor', color:'#FDBA74', rough:0.5, text:'Combined with heart rate to estimate heat strain.' },
+  conductive_traces:       { label:'Stretchable conductive traces', color:'#C2410C', rough:0.5, text:'Run over the shoulders from the front sensors to the pod. Sealed so sweat can’t short them.' },
+  sensor_pod:              { label:'Snap-in sensor pod', color:'#101820', rough:0.4, text:'Between the shoulder blades: ECG chip, breathing reader, motion sensor, Bluetooth 5 processor, flash, battery. Snaps out for washing.' },
+  pod_status_led:          { label:'Pod status light', color:'#4ADE80', rough:0.3, emissive:true, text:'Green = recording and connected.' },
+};
+
+const host = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias:true, preserveDrawingBuffer:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+host.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#F3F5F4');
+const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 20);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.28, 0);
+controls.enableDamping = true;
+controls.autoRotate = true; controls.autoRotateSpeed = 1.2;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.6));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(1, 2, 2); scene.add(key);
+const rim = new THREE.DirectionalLight(0xffffff, 1.0); rim.position.set(-2, 1, -2); scene.add(rim);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(0.5, 64), new THREE.MeshStandardMaterial({ color:'#E3E8EA', roughness:1 }));
+floor.rotation.x = -Math.PI/2; floor.position.y = -0.02; scene.add(floor);
+
+const VIEWS = { front:[0,0.32,1.25], back:[0,0.32,-1.25], side:[1.25,0.32,0] };
+function setView(v){ controls.autoRotate=false; rotBtn.setAttribute('aria-pressed','false'); camera.position.set(...VIEWS[v]); controls.update(); }
+camera.position.set(0.75, 0.45, 1.0);
+
+const nodes = {};
+const list = document.getElementById('parts');
+const pickBox = document.getElementById('pick');
+
+new GLTFLoader().load('assets/vest.glb', (gltf) => {
+  const root = gltf.scene;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    let name = o.name; let p = o;
+    while (p && !PARTS[name]) { p = p.parent; name = p ? p.name : name; }
+    const spec = PARTS[name]; if (!spec) return;
+    o.material = new THREE.MeshStandardMaterial({
+      color: spec.color, roughness: spec.rough ?? 0.7, metalness: spec.metal ?? 0,
+      side: THREE.DoubleSide, emissive: spec.emissive ? spec.color : '#000000', emissiveIntensity: spec.emissive ? 0.8 : 0,
+    });
+    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    o.userData.part = name;
+    (nodes[name] ||= []).push(o);
+  });
+  scene.add(root);
+  for (const [name, spec] of Object.entries(PARTS)) {
+    if (!nodes[name]) continue;
+    const row = document.createElement('div'); row.className = 'part'; row.id = 'row-' + name;
+    row.innerHTML = `<input type="checkbox" id="cb-${name}" checked><span class="sw" style="background:${spec.color}"></span><div><label for="cb-${name}">${spec.label}</label><p>${spec.text}</p></div>`;
+    row.querySelector('input').addEventListener('change', (e) => nodes[name].forEach(m => m.visible = e.target.checked));
+    list.appendChild(row);
+  }
+});
+
+const rotBtn = document.getElementById('rot');
+rotBtn.onclick = () => { controls.autoRotate = !controls.autoRotate; rotBtn.setAttribute('aria-pressed', String(controls.autoRotate)); };
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+const xray = document.getElementById('xray');
+xray.onclick = () => {
+  const on = xray.getAttribute('aria-pressed') !== 'true';
+  xray.setAttribute('aria-pressed', String(on));
+  ['body_compression_knit','mesh_panel_left','mesh_panel_right','mesh_spine_channel','chest_grip_band'].forEach(n => (nodes[n]||[]).forEach(m => {
+    m.material.transparent = on; m.material.opacity = on ? 0.25 : 1; m.material.depthWrite = !on;
+  }));
+};
+
+const ray = new THREE.Raycaster(); const mouse = new THREE.Vector2(); let downAt = null;
+renderer.domElement.addEventListener('pointerdown', e => downAt = [e.clientX, e.clientY]);
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downAt || Math.hypot(e.clientX-downAt[0], e.clientY-downAt[1]) > 4) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((e.clientX-r.left)/r.width)*2-1, -((e.clientY-r.top)/r.height)*2+1);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects(scene.children, true).find(h => h.object.visible && h.object.userData.part);
+  document.querySelectorAll('.part.hi').forEach(el => el.classList.remove('hi'));
+  if (!hit) return;
+  const name = hit.object.userData.part, spec = PARTS[name];
+  pickBox.innerHTML = `<b>${spec.label}</b> — ${spec.text}`;
+  const row = document.getElementById('row-' + name); if (row) { row.classList.add('hi'); row.scrollIntoView({ block:'nearest' }); }
+});
+
+function resize(){ const w = host.clientWidth, h = Math.max(host.clientHeight, 420); renderer.setSize(w, h); camera.aspect = w/h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+window.__setView = setView;
+</script>
+</body>
+</html>
