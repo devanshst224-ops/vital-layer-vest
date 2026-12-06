@@ -129,7 +129,7 @@ new GLTFLoader().load('assets/vest.glb', (gltf) => {
     row.querySelector('input').addEventListener('change', (e) => nodes[name].forEach(m => m.visible = e.target.checked));
     list.appendChild(row);
   }
-});
+}, undefined, (err) => { pickBox.textContent = 'The vest model could not load: ' + (err && err.message ? err.message : err) + '. Try reloading.'; });
 
 const rotBtn = document.getElementById('rot');
 rotBtn.onclick = () => { controls.autoRotate = !controls.autoRotate; rotBtn.setAttribute('aria-pressed', String(controls.autoRotate)); };
